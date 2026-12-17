@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mission spatiale</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; background: #0f1722; color: #e6edf3; }
+    main { display: grid; grid-template-columns: 330px 1fr; gap: 12px; padding: 10px; }
+    section { background: #16202d; border: 1px solid #2a3748; border-radius: 8px; padding: 14px; }
+    h2 { margin: 0 0 10px; font-size: 1rem; color: #9fb3c8; }
+    label { display: flex; justify-content: space-between; align-items: center; margin: 3px 0; font-size: .85rem; }
+    input { width: 70px; padding: 4px; background: #0f1722; color: #e6edf3; border: 1px solid #2a3748; border-radius: 4px; }
+    button { padding: 8px 14px; margin: 8px 6px 0 0; border: 0; border-radius: 6px; font-weight: 600; cursor: pointer; }
+    #btn-demarrer { background: #2ea043; color: white; }
+    #btn-abandonner { background: #da3633; color: white; }
+    button:disabled { opacity: .4; cursor: default; }
+    #etat { font-size: 1.2rem; font-weight: 700; }
+    #message { color: #f0883e; min-height: 1.2em; font-size: .9rem; }
+    .grille { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 10px 0; }
+    .valeur { background: #0f1722; border-radius: 6px; padding: 8px; text-align: center; }
+    .valeur span { display: block; font-size: 1.2rem; font-weight: 700; }
+    canvas { width: 100%; height: calc(100vh - 190px); background: #0b111a; border-radius: 6px; }
+    table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+    th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #2a3748; }
+  </style>
+</head>
+<body>
+<main>
+  <div>
+    <section>
+      <h2>Configuration de la mission</h2>
+      <form id="formulaire">
+        {% set CHAMPS = {
+          'gravite': 'Gravité (m/s²)',
+          'hauteur_depart': 'Hauteur de départ (m)',
+          'carburant': 'Carburant (unités)',
+          'vitesse_max_ascension': 'Vitesse max. ascension (m/s)',
+          'vitesse_max_descente': 'Vitesse max. descente (m/s)',
+          'vitesse_max_laterale': 'Vitesse max. latérale (m/s)',
+          'vitesse_seuil': 'Vitesse seuil atterrissage (m/s)',
+          'ralentissement': 'Ralentissement horizontal (m/s²)'
+        } %}
+        {% for nom, etiquette in CHAMPS.items() %}
+        <label>{{ etiquette }} <input name="{{ nom }}" type="number" step="any" min="0" value="{{ defauts[nom] }}"></label>
+        {% endfor %}
+      </form>
+      <button id="btn-demarrer">Démarrer</button>
+      <button id="btn-abandonner">Abandonner</button>
+      <p id="message"></p>
+    </section>
+    <section style="margin-top:16px">
+      <h2>Historique</h2>
+      <table>
+        <thead><tr><th>#</th><th>Heure</th><th>Résultat</th><th>Score</th></tr></thead>
+        <tbody id="historique"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <section>
+    <h2>Mission en cours</h2>
+    <div id="etat">—</div>
+    <div class="grille">
+      <div class="valeur">Altitude<span id="v-y">—</span></div>
+      <div class="valeur">Vitesse verticale<span id="v-vy">—</span></div>
+      <div class="valeur">Vitesse latérale<span id="v-vx">—</span></div>
+      <div class="valeur">Carburant<span id="v-carb">—</span></div>
+    </div>
+    <canvas id="graphe" width="800" height="420"></canvas>
+  </section>
+</main>
+
+<script>
+const NOMS_ETATS = {
+  attente: "En attente", decompte: "Décompte…", en_cours: "Mission en cours",
+  pause: "⏸ Pause : manette déconnectée", terminee: "Mission terminée"
+};
+
+async function envoyer(url, corps) {
+  const rep = await fetch(url, {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(corps || {})
+  });
+  const json = await rep.json();
+  document.getElementById("message").textContent = json.erreur || "";
+}
+
+document.getElementById("btn-demarrer").onclick = () => {
+  const params = Object.fromEntries(new FormData(document.getElementById("formulaire")));
+  envoyer("/api/demarrer", params);
+};
+document.getElementById("btn-abandonner").onclick = () => envoyer("/api/abandonner");
+
+const INTERVALLE = 100;
+let ancien = null, nouveau = null, tNouveau = 0;
+async function rafraichir() {
+  try {
+    const d = await (await fetch("/api/etat")).json();
+    afficher(d);
+  } catch (e) {
+    document.getElementById("etat").textContent = "⚠ Serveur injoignable";
+  }
+}
+setInterval(rafraichir, INTERVALLE);
+
+function afficher(d) {
+  const m = d.mission;
+  let texte = NOMS_ETATS[d.etat] || d.etat;
+  if (d.etat === "terminee" && m) {
+    texte += " — " + m.resultat + (m.score !== null ? ` (écart : ${m.score} m)` : "") +
+             (m.raison ? ` (${m.raison})` : "");
+  }
+  document.getElementById("etat").textContent = texte;
+  document.getElementById("btn-demarrer").disabled = !["attente", "terminee"].includes(d.etat);
+  document.getElementById("btn-abandonner").disabled = !["decompte", "en_cours", "pause"].includes(d.etat);
+
+  if (m) {
+    document.getElementById("v-y").textContent = m.y + " m";
+    document.getElementById("v-vy").textContent = m.vy + " m/s";
+    document.getElementById("v-vx").textContent = m.vx + " m/s";
+    document.getElementById("v-carb").textContent = m.carburant + " (" + m.chiffre_carburant + ")";
+  }
+
+  document.getElementById("historique").innerHTML = d.historique.slice().reverse().map(h =>
+    `<tr><td>${h.numero}</td><td>${h.heure}</td><td>${h.resultat}${h.raison ? " (" + h.raison + ")" : ""}</td>` +
+    `<td>${h.score ?? "—"}</td></tr>`).join("");
+
+  ancien = nouveau; nouveau = d; tNouveau = performance.now();
+}
+
+// ~60 images/s, mais une position du Pi toutes les 100 ms : on interpole entre les deux dernières
+function animer(maintenant) {
+  if (nouveau) {
+    const m1 = nouveau.mission, m0 = ancien && ancien.mission;
+    let m = m1;
+    if (m1 && m0 && nouveau.etat === "en_cours" && m0.cible_x === m1.cible_x) {
+      const k = Math.min(1, (maintenant - tNouveau) / INTERVALLE);
+      m = {...m1, x: m0.x + (m1.x - m0.x) * k, y: m0.y + (m1.y - m0.y) * k,
+                  angle: m0.angle + (m1.angle - m0.angle) * k};
+    }
+    dessiner(m, nouveau.trajectoire, maintenant);
+  }
+  requestAnimationFrame(animer);
+}
+requestAnimationFrame(animer);
+
+function dessiner(m, traj, temps) {
+  const c = document.getElementById("graphe"), g = c.getContext("2d");
+  if (c.width !== c.clientWidth || c.height !== c.clientHeight) {
+    c.width = c.clientWidth; c.height = c.clientHeight;
+  }
+  g.clearRect(0, 0, c.width, c.height);
+  if (!m) return;
+  const p = m.parametres, demi = p.largeur_zone / 2, hMax = p.hauteur_depart * 1.5;
+  const X = x => (x + demi) / p.largeur_zone * c.width;
+  const Y = y => c.height - 20 - y / hMax * (c.height - 40);
+
+  g.strokeStyle = "#2a3748"; g.beginPath(); g.moveTo(0, Y(0)); g.lineTo(c.width, Y(0)); g.stroke();
+  g.fillStyle = "#f0883e"; g.fillRect(X(m.cible_x) - 14, Y(0) - 3, 28, 6);
+  g.fillText("CIBLE", X(m.cible_x) - 14, Y(0) + 16);
+
+  g.strokeStyle = "#58a6ff"; g.lineWidth = 2; g.beginPath();
+  traj.forEach(([x, y], i) => i ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y)));
+  g.stroke();
+
+  dessinerNavette(g, X(m.x), Y(m.y), m.angle, m.pousse, temps);
+}
+
+function dessinerNavette(g, x, y, angleDeg, pousse, temps) {
+  g.save();
+  g.translate(x, y - 12);
+  g.rotate(angleDeg * Math.PI / 180);
+  if (pousse) {
+    const h = 14 + 4 * (1 + Math.sin(temps / 40));
+    g.fillStyle = "#f0883e";
+    g.beginPath(); g.moveTo(-6, 8); g.lineTo(6, 8); g.lineTo(0, 8 + h); g.closePath(); g.fill();
+    g.fillStyle = "#ffd33d";
+    g.beginPath(); g.moveTo(-3, 8); g.lineTo(3, 8); g.lineTo(0, 8 + h * 0.6); g.closePath(); g.fill();
+  }
+  g.strokeStyle = "#9fb3c8"; g.lineWidth = 2;
+  g.beginPath(); g.moveTo(-7, 4); g.lineTo(-12, 12); g.moveTo(7, 4); g.lineTo(12, 12); g.stroke();
+  g.fillStyle = "#e6edf3";
+  g.beginPath(); g.moveTo(0, -16); g.lineTo(9, -2); g.lineTo(9, 8); g.lineTo(-9, 8); g.lineTo(-9, -2);
+  g.closePath(); g.fill();
+  g.fillStyle = "#58a6ff";
+  g.beginPath(); g.arc(0, -3, 3.5, 0, 2 * Math.PI); g.fill();
+  g.restore();
+}
+
+rafraichir();
+</script>
+</body>
+</html>
